@@ -302,6 +302,28 @@ test('preset-scoped web tools are detected before a workspace exists and mounted
   assert.deepEqual(calls.mounts, ['standard'])
 })
 
+test('DSH 0.3 tools.visible and tools.names API works without legacy tools.definitions', async t => {
+  const host = fixture(t)
+  const { calls } = scopedPresets(host)
+  const legacyDefinitions = host.ctx.tools.definitions
+  delete host.ctx.tools.definitions
+  host.ctx.tools.visible = scope => new Map(legacyDefinitions(scope).map(tool => [tool.name, tool]))
+  host.ctx.tools.names = scope => {
+    const names = new Set(legacyDefinitions(scope).map(tool => tool.name))
+    return { restrictable: names, known: names }
+  }
+  assert.deepEqual((await host.handle({ op: 'state' })).capabilities, { search: true, fetch: true })
+  assert.deepEqual(calls.acquired, calls.released)
+  const { workspaceId } = await host.handle({ op: 'workspaceCreate' })
+  successfulWeb(host)
+  const started = await host.handle({ op: 'researchStart', workspaceId, prompt: 'Copper', targetSources: 2 })
+  assert.equal((await host.settledTask(workspaceId)).status, 'done')
+  assert.equal(host.library.listSources(started.notebookId).length, 2)
+  const allow = host.restrictions.get(workspaceId)
+  assert.ok(allow.includes('web_search') && allow.includes('web_fetch'))
+  assert.ok(allow.every(name => name.startsWith('notebook_') || ['web_search', 'web_fetch'].includes(name)))
+})
+
 test('native resume mounts the preset replayed in the session before applying tool restrictions', async t => {
   const host = fixture(t)
   const { calls, presets } = scopedPresets(host)

@@ -198,6 +198,21 @@ export function applyNotebook(ctx, config, { defineTool, createUserMessage }) {
     },
   }))
 
+  function visibleToolNames(scope) {
+    if (typeof ctx.tools.visible === 'function') return new Set(ctx.tools.visible(scope).keys())
+    if (typeof ctx.tools.definitions === 'function') return new Set(ctx.tools.definitions(scope).map(tool => tool.name))
+    if (typeof ctx.tools.getAll === 'function') return new Set(ctx.tools.getAll(scope).map(tool => tool.name))
+    return new Set()
+  }
+
+  function restrictableToolNames(scope, visible) {
+    if (typeof ctx.tools.names === 'function') {
+      const { restrictable } = ctx.tools.names(scope)
+      return [...restrictable].filter(name => visible.has(name))
+    }
+    return [...visible]
+  }
+
   function syncRestrict(sessionId, unpublishedAgent) {
     const previous = releases.get(sessionId)
     if (previous) previous()
@@ -207,15 +222,15 @@ export function applyNotebook(ctx, config, { defineTool, createUserMessage }) {
     // Web tools in current DSH belong to the Agent's preset scope, not the
     // global registry. Inspect after lifting our previous mask so switching
     // from sources mode can restore the same registered web capabilities.
-    const definitions = ctx.tools.definitions(agent)
-    availableTools.set(agent, new Set(definitions.map(tool => tool.name)))
+    const visible = visibleToolNames(agent)
+    availableTools.set(agent, visible)
     const workspaceId = runtime?.workspaceForAgent(sessionId)
     const workspace = workspaceId ? library.getWorkspace(workspaceId) : null
     const notebookId = library.binding(scopeFor(sessionId))
     const notebook = notebookId ? library.getNotebook(notebookId) : null
     if (workspace || notebook?.grounding === 'sources-only') {
       const building = workspace && research.status(workspaceId)?.status === 'running'
-      const allow = definitions.map(tool => tool.name).filter(name => workspace
+      const allow = restrictableToolNames(agent, visible).filter(name => workspace
         ? (name.startsWith('notebook_') && (building
           ? ['notebook_sources', 'notebook_source', 'notebook_search'].includes(name)
           : !['notebook_research', 'notebook_build', 'notebook_workbench_status'].includes(name))) ||
@@ -254,9 +269,9 @@ export function applyNotebook(ctx, config, { defineTool, createUserMessage }) {
           }
         }
         const lease = await presets.acquireScope(selected || undefined)
-        try { names = new Set(ctx.tools.definitions(lease.key).map(tool => tool.name)) }
+        try { names = visibleToolNames(lease.key) }
         finally { await lease[Symbol.asyncDispose]() }
-      } else names = new Set(ctx.tools.definitions(agent).map(tool => tool.name))
+      } else names = visibleToolNames(agent)
     }
     return { search: names.has('web_search'), fetch: names.has('web_fetch') }
   }

@@ -1,6 +1,6 @@
 {
   "name": "@lks347/dsh-notebook",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "type": "module",
   "description": "Research notebooks, source-based Q&A, and study tools in DeepSeek Harness.",
   "repository": {
@@ -32,7 +32,7 @@
   ],
   "engines": {
     "node": ">=24.9.0",
-    "dsh": ">=0.2.1-rc.5 <0.3.0"
+    "dsh": ">=0.2.1-rc.5 <0.4.0-0"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "*",
