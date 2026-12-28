@@ -1203,3 +1203,186 @@ test('study API binds notebook ownership and persists submitted feedback through
   const retry = await call('studyOpen', { artifactId: ids.flashcards, mode: 'mistakes' })
   assert.equal(retry.total, 1)
 })
+
+test('PTC root with AgentToolRegistry works via names() and object parent outcomes without legacy definitions()', async t => {
+  const host = fixture(t)
+  delete host.ctx.tools.definitions
+  const scoped = scopedPresets(host)
+  const ownNames = ['notebook_list', 'notebook_create', 'notebook_open', 'notebook_update',
+    'notebook_add_source', 'notebook_set_sources', 'notebook_note', 'notebook_search', 'notebook_generate',
+    'notebook_sources', 'notebook_source', 'notebook_rename_source', 'notebook_delete_source',
+    'notebook_artifacts', 'notebook_artifact', 'notebook_research', 'notebook_build', 'notebook_workbench_status']
+  host.ctx.tools.getAll = () => [{ name: 'run_code' }]
+  host.ctx.tools.visible = () => new Map([['run_code', { name: 'run_code' }]])
+  host.ctx.tools.getRegistration = name => ownNames.includes(name) ? { name } : undefined
+  host.ctx.tools.names = scope => {
+    const presetId = scope?.ctx?.presetId ?? scope?.presetId
+    const presetTools = presetId ? (scoped.inventory.get(presetId) ?? []) : []
+    const restrictable = new Set([...presetTools, ...ownNames])
+    return { restrictable, known: new Set([...restrictable, 'run_code']) }
+  }
+  let restrictCalls = 0
+  const origCreate = host.ctx.agents.create
+  host.ctx.agents.create = async options => origCreate({
+    ...options,
+    async setup(agentCtx, agent) {
+      agentCtx.tools.restrict = ({ allow }) => {
+        restrictCalls += 1
+        if (allow.includes('run_code')) throw new Error('tools.restrict() cannot name reserved PTC program entry "run_code"')
+        const { restrictable } = host.ctx.tools.names(agent)
+        const unknown = allow.filter(name => !restrictable.has(name))
+        if (unknown.length) throw new Error(`tools.restrict() names unknown inherited tools ${unknown.map(n => `"${n}"`).join(', ')}`)
+        const value = [...allow]
+        host.restrictions.set(agent.id, value)
+        return () => { if (host.restrictions.get(agent.id) === value) host.restrictions.delete(agent.id) }
+      }
+      return options.setup?.(agentCtx, agent)
+    },
+  })
+  assert.deepEqual((await host.handle({ op: 'state' })).capabilities, { search: true, fetch: true })
+  assert.deepEqual(scoped.calls.acquired, scoped.calls.released)
+  const { workspaceId } = await host.handle({ op: 'workspaceCreate' })
+  successfulWeb(host)
+  const started = await host.handle({ op: 'researchStart', workspaceId, prompt: 'Copper', targetSources: 2 })
+  assert.equal((await host.settledTask(workspaceId)).status, 'done')
+  assert.equal(host.library.listSources(started.notebookId).length, 2)
+  const allow = host.restrictions.get(workspaceId)
+  assert.ok(allow.includes('web_search') && allow.includes('web_fetch'))
+  assert.equal(allow.includes('run_code'), false)
+  assert.equal(allow.includes('bash'), false)
+  await host.handle({ op: 'workspaceUpdate', workspaceId, mode: 'sources' })
+  assert.equal(host.restrictions.get(workspaceId).includes('web_search'), false)
+  assert.deepEqual((await host.handle({ op: 'state', workspaceId })).capabilities, { search: true, fetch: true })
+
+  // Verify no-web preset reports false and restricts cleanly without throwing.
+  scoped.presets.defaultId = 'no-web'
+  assert.deepEqual((await host.handle({ op: 'state' })).capabilities, { search: false, fetch: false })
+  const noWeb = await host.handle({ op: 'workspaceCreate', title: 'No web' })
+  await host.runtime.prepare(noWeb.workspaceId, { provider: 'p', model: 'm' })
+  assert.ok(restrictCalls >= 4)
+  assert.equal(host.restrictions.get(noWeb.workspaceId).includes('web_search'), false)
+  assert.equal(host.restrictions.get(noWeb.workspaceId).includes('run_code'), false)
+})
+
+test('public-API fallback works without names(), definitions(), or visible() when restrict rejects unknown tools', async t => {
+  const host = fixture(t)
+  const { inventory } = scopedPresets(host)
+  const ownNames = ['notebook_list', 'notebook_create', 'notebook_open', 'notebook_update',
+    'notebook_add_source', 'notebook_set_sources', 'notebook_note', 'notebook_search', 'notebook_generate',
+    'notebook_sources', 'notebook_source', 'notebook_rename_source', 'notebook_delete_source',
+    'notebook_artifacts', 'notebook_artifact', 'notebook_research', 'notebook_build', 'notebook_workbench_status']
+  delete host.ctx.tools.definitions
+  delete host.ctx.tools.names
+  delete host.ctx.tools.visible
+  host.ctx.tools.getAll = () => [{ name: 'run_code' }]
+  host.ctx.tools.getRegistration = (name, scope) => {
+    if (ownNames.includes(name)) return { name }
+    const presetId = scope?.ctx?.presetId ?? scope?.presetId
+    if (presetId && (inventory.get(presetId) ?? []).includes(name)) return { name }
+    return undefined
+  }
+  let restrictCalls = 0
+  const origCreate = host.ctx.agents.create
+  host.ctx.agents.create = async options => origCreate({
+    ...options,
+    async setup(agentCtx, agent) {
+      agentCtx.tools.restrict = ({ allow }) => {
+        restrictCalls += 1
+        if (allow.includes('run_code')) throw new Error('tools.restrict() cannot name reserved PTC program entry "run_code"')
+        const presetTools = inventory.get(agentCtx.presetId) ?? []
+        const known = new Set([...ownNames, ...presetTools])
+        const unknown = allow.filter(name => !known.has(name))
+        if (unknown.length) throw new Error(`tools.restrict() names unknown inherited tools ${unknown.map(n => `"${n}"`).join(', ')}`)
+        const value = [...allow]
+        host.restrictions.set(agent.id, value)
+        return () => { if (host.restrictions.get(agent.id) === value) host.restrictions.delete(agent.id) }
+      }
+      return options.setup?.(agentCtx, agent)
+    },
+  })
+  const { workspaceId } = await host.handle({ op: 'workspaceCreate' })
+  successfulWeb(host)
+  await host.handle({ op: 'researchStart', workspaceId, prompt: 'Copper', targetSources: 2 })
+  assert.equal((await host.settledTask(workspaceId)).status, 'done')
+  assert.ok(host.restrictions.get(workspaceId).includes('web_search'))
+  assert.equal(host.restrictions.get(workspaceId).includes('run_code'), false)
+
+  // Now check no-web preset: strict restrict strips unknown web tools and retries cleanly.
+  const noWeb = await host.handle({ op: 'workspaceCreate', title: 'No web' })
+  host.state.presets.defaultId = 'no-web'
+  await host.runtime.prepare(noWeb.workspaceId, { provider: 'p', model: 'm' })
+  assert.ok(restrictCalls >= 4)
+  assert.equal(host.restrictions.get(noWeb.workspaceId).includes('web_search'), false)
+  assert.equal(host.restrictions.get(noWeb.workspaceId).includes('web_fetch'), false)
+  assert.equal(host.restrictions.get(noWeb.workspaceId).includes('run_code'), false)
+})
+
+test('registered notebook tools declare host: independent', async t => {
+  const definitions = []
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-host-mode-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const ctx = {
+    effect(run) { return run() },
+    on() { return () => {} },
+    get() { return undefined },
+    systemPrompt: { getSectionOrder: () => 100, section() { return () => {} } },
+    tools: { register(def) { definitions.push(def); return () => {} } },
+    agents: { get: () => undefined },
+    llm: { listProviders: () => [], listModels: async () => [] },
+    jobs: { start() { throw new Error('unused') } },
+    connection: { fetch: { register() { return () => {} } } },
+    webServer: { register() { return () => {} } },
+  }
+  const service = applyNotebook(ctx, { dataDir: dir }, {
+    defineTool: def => def,
+    createUserMessage: value => ({ ...value, id: randomUUID(), role: 'user' }),
+  })
+  t.after(() => service.dispose())
+  assert.ok(definitions.length >= 18)
+  assert.ok(definitions.every(def => def.host === 'independent'))
+})
+
+test('fallback webServer route admits owner peer and rejects missing or non-owner peers', async t => {
+  const host = fixture(t)
+  delete host.ctx.connection.isAuthenticated
+  async function sendWithPeer(peer) {
+    const req = Readable.from([Buffer.from(JSON.stringify({ op: 'state' }))])
+    Object.assign(req, { method: 'POST' })
+    const res = {
+      headersSent: false,
+      writeHead(status, headers) { this.status = status; this.headers = headers; this.headersSent = true },
+      end(payload) { this.body = JSON.parse(payload) },
+    }
+    try { await host.state.route.handler(req, res, peer) } finally { req.destroy() }
+    return res
+  }
+  assert.equal((await sendWithPeer(undefined)).status, 401)
+  assert.equal((await sendWithPeer({ principal: { kind: 'guest' } })).status, 401)
+  const ok = await sendWithPeer({ principal: { kind: 'owner' } })
+  assert.equal(ok.status, 200)
+  assert.equal(ok.body.ok, true)
+})
+
+test('empty dataDir resolves from ctx.profileContext.dir when present', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-profile-dir-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const ctx = {
+    effect(run) { return run() },
+    on() { return () => {} },
+    get(name) { return name === 'profileContext' ? { dir } : undefined },
+    systemPrompt: { getSectionOrder: () => 100, section() { return () => {} } },
+    tools: { register() { return () => {} } },
+    agents: { get: () => undefined },
+    llm: { listProviders: () => [], listModels: async () => [] },
+    jobs: { start() { throw new Error('unused') } },
+    connection: { fetch: { register() { return () => {} } } },
+    webServer: { register() { return () => {} } },
+  }
+  const service = applyNotebook(ctx, { dataDir: '' }, {
+    defineTool: def => def,
+    createUserMessage: value => ({ ...value, id: randomUUID(), role: 'user' }),
+  })
+  t.after(() => service.dispose())
+  const { existsSync } = await import('node:fs')
+  assert.equal(existsSync(join(dir, 'plugin-data', 'dsh-notebook', 'library.sqlite')), true)
+})

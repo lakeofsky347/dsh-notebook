@@ -372,3 +372,56 @@ test('research validation enforces configured bounds, binding and a single activ
   assert.equal(f.research.status('missing'), null)
   assert.throws(() => createResearch(f.library, { maxSources: 13 }), /maxSources/)
 })
+
+test('object parent ({ token, environment }) stages PTC calls until enclosing run_code settles', t => {
+  const f = fixture(t)
+  f.begin({ targetSources: 1 })
+  const parent = Symbol('program')
+  const children = new AbortController()
+  const parentRef = { token: parent, environment: { kind: 'local' } }
+  f.search(['https://example.com/a'], { parent: parentRef, signal: children.signal })
+  f.fetch('https://example.com/a', { parent: parentRef, signal: children.signal })
+  assert.equal(f.status().candidates.length, 0)
+  assert.equal(f.library.listSources(f.notebook.id).length, 0)
+  children.abort('run_code settled')
+  f.research.observe(f.execution('run_code', {}, { token: parent }), { isError: false, value: {} })
+  assert.equal(f.status().completedSources, 1)
+  assert.equal(f.library.listSources(f.notebook.id).length, 1)
+  assert.deepEqual(f.status().queries, ['海洋碳汇 一手资料'])
+})
+
+test('nested object parents wait for every ancestor and preserve parallel search-before-fetch order', t => {
+  const f = fixture(t)
+  f.begin({ targetSources: 1 })
+  const outer = Symbol('outer'), inner = Symbol('inner')
+  const innerRef = { token: inner, environment: { kind: 'local' } }
+  const outerRef = { token: outer, environment: { kind: 'local' } }
+  f.fetch('https://example.com/a', { parent: innerRef })
+  f.fetch('https://example.com/unsolicited', { parent: innerRef })
+  f.search(['https://example.com/a'], { parent: innerRef })
+  f.research.observe(f.execution('nested_program', {}, { token: inner, parent: outerRef }), { isError: false, value: {} })
+  assert.equal(f.library.listSources(f.notebook.id).length, 0)
+  f.research.observe(f.execution('run_code', {}, { token: outer }), { isError: false, value: {} })
+  assert.equal(f.status().completedSources, 1)
+  assert.deepEqual(f.library.listSources(f.notebook.id).map(source => source.locator), ['https://example.com/a'])
+})
+
+test('failed or aborted enclosing run_code discards staged children under object parent', t => {
+  const f = fixture(t)
+  f.begin()
+  const failed = Symbol('failed-program')
+  const failedRef = { token: failed, environment: { kind: 'local' } }
+  f.search(['https://example.com/fail'], { parent: failedRef })
+  f.fetch('https://example.com/fail', { parent: failedRef })
+  f.research.observe(f.execution('run_code', {}, { token: failed }), { isError: true, error: { message: 'Program failed' } })
+  const aborted = Symbol('aborted-program')
+  const abortedRef = { token: aborted, environment: { kind: 'local' } }
+  const controller = new AbortController()
+  f.search(['https://example.com/abort'], { parent: abortedRef })
+  f.fetch('https://example.com/abort', { parent: abortedRef })
+  controller.abort()
+  f.research.observe(f.execution('run_code', {}, { token: aborted, signal: controller.signal }), { isError: false, value: {} })
+  assert.equal(f.library.listSources(f.notebook.id).length, 0)
+  assert.equal(f.status().candidates.length, 0)
+  assert.equal(f.status().failures.length, 1)
+})

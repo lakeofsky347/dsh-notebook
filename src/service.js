@@ -17,6 +17,10 @@ const ALLOW = [
   'notebook_artifacts', 'notebook_artifact', 'notebook_research', 'notebook_build', 'notebook_workbench_status',
 ]
 
+const WEB_TOOLS = ['web_search', 'web_fetch']
+const BUILDING_NOTEBOOK_TOOLS = ['notebook_sources', 'notebook_source', 'notebook_search']
+const WORKBENCH_EXCLUDED_TOOLS = new Set(['notebook_research', 'notebook_build', 'notebook_workbench_status'])
+
 const DEFAULTS = {
   dataDir: '', maxNotebooks: 100, maxSourcesPerNotebook: 50, maxWordsPerSource: 500000,
   maxUploadBytes: 20 * 1024 * 1024, chunkChars: 1200, chunkOverlap: 150, topK: 8,
@@ -36,7 +40,11 @@ function validateConfig(config) {
   if (config.chunkOverlap >= config.chunkChars) throw new Error('chunkOverlap must be smaller than chunkChars')
 }
 
-function defaultDataDir() {
+function defaultDataDir(ctx) {
+  const profileDir = ctx?.get?.('profileContext')?.dir || process.env.DSH_PROFILE_DIR
+  if (typeof profileDir === 'string' && profileDir.trim() !== '') {
+    return join(profileDir, 'plugin-data', 'dsh-notebook')
+  }
   try {
     const manifest = JSON.parse(readFileSync(join(process.cwd(), 'package.json'), 'utf8'))
     if (manifest?.dsh?.profile) return join(process.cwd(), 'plugin-data', 'dsh-notebook')
@@ -117,11 +125,12 @@ export function applyNotebook(ctx, config, { defineTool, createUserMessage }) {
     urlTimeoutMs: config.urlTimeoutMs,
     maxUrlBytes: config.maxUrlBytes,
   }
-  const dir = config.dataDir.trim() === '' ? defaultDataDir() : config.dataDir
+  const dir = config.dataDir.trim() === '' ? defaultDataDir(ctx) : config.dataDir
   const library = openLibrary(join(dir, 'library.sqlite'), limits)
   const passages = new Map()
   const releases = new Map()
   const availableTools = new WeakMap()
+  const ownToolNames = []
   const generations = new Set()
   let runtime
   const researchStarts = new Set()
@@ -198,19 +207,64 @@ export function applyNotebook(ctx, config, { defineTool, createUserMessage }) {
     },
   }))
 
-  function visibleToolNames(scope) {
-    if (typeof ctx.tools.visible === 'function') return new Set(ctx.tools.visible(scope).keys())
-    if (typeof ctx.tools.definitions === 'function') return new Set(ctx.tools.definitions(scope).map(tool => tool.name))
-    if (typeof ctx.tools.getAll === 'function') return new Set(ctx.tools.getAll(scope).map(tool => tool.name))
-    return new Set()
+  function desiredAllowedTools(workspace, building) {
+    if (!workspace) return ALLOW
+    const registered = ownToolNames.length
+      ? ownToolNames
+      : ALLOW.filter(name => name.startsWith('notebook_'))
+    const notebookTools = building
+      ? BUILDING_NOTEBOOK_TOOLS
+      : registered.filter(name => !WORKBENCH_EXCLUDED_TOOLS.has(name))
+    return workspace.mode === 'research' ? [...notebookTools, ...WEB_TOOLS] : notebookTools
   }
 
-  function restrictableToolNames(scope, visible) {
+  function inspectToolNames(scope) {
     if (typeof ctx.tools.names === 'function') {
-      const { restrictable } = ctx.tools.names(scope)
-      return [...restrictable].filter(name => visible.has(name))
+      const result = ctx.tools.names(scope)
+      const restrictable = new Set(result?.restrictable ?? [])
+      const known = new Set([...restrictable, ...(result?.known ?? [])])
+      return { known, restrictable }
     }
-    return [...visible]
+    if (typeof ctx.tools.definitions === 'function') {
+      const names = new Set(ctx.tools.definitions(scope).map(tool => tool.name))
+      return { known: names, restrictable: names }
+    }
+    const known = new Set()
+    if (typeof ctx.tools.visible === 'function') {
+      for (const name of ctx.tools.visible(scope).keys()) known.add(name)
+    }
+    if (typeof ctx.tools.getRegistration === 'function') {
+      for (const name of new Set([...ALLOW, ...ownToolNames, ...WEB_TOOLS])) {
+        if (ctx.tools.getRegistration(name, scope) !== undefined) known.add(name)
+      }
+    } else if (typeof ctx.tools.getAll === 'function') {
+      for (const tool of ctx.tools.getAll(scope)) {
+        if (tool?.name && tool.name !== 'run_code') known.add(tool.name)
+      }
+    }
+    return { known, restrictable: null }
+  }
+
+  function applyToolRestriction(agent, desired, restrictable) {
+    if (restrictable) {
+      const allow = desired.filter(name => name !== 'run_code' && restrictable.has(name))
+      return { release: agent.ctx.tools.restrict({ allow }), allow }
+    }
+    let allow = desired.filter(name => name !== 'run_code')
+    try {
+      return { release: agent.ctx.tools.restrict({ allow }), allow }
+    } catch (error) {
+      const message = error?.message || String(error)
+      if (!/unknown inherited tool/i.test(message)) throw error
+      const unknown = new Set([...message.matchAll(/"([^"]+)"/g)].map(match => match[1]))
+      if (unknown.size > 0) {
+        allow = allow.filter(name => !unknown.has(name))
+      } else {
+        const knownSet = new Set(ownToolNames)
+        allow = allow.filter(name => knownSet.has(name) || (typeof ctx.tools.getRegistration === 'function' && ctx.tools.getRegistration(name, agent) !== undefined))
+      }
+      return { release: agent.ctx.tools.restrict({ allow }), allow }
+    }
   }
 
   function syncRestrict(sessionId, unpublishedAgent) {
@@ -219,24 +273,24 @@ export function applyNotebook(ctx, config, { defineTool, createUserMessage }) {
     releases.delete(sessionId)
     const agent = unpublishedAgent || ctx.agents.get(sessionId)
     if (!agent?.ctx?.tools) return
-    // Web tools in current DSH belong to the Agent's preset scope, not the
-    // global registry. Inspect after lifting our previous mask so switching
-    // from sources mode can restore the same registered web capabilities.
-    const visible = visibleToolNames(agent)
-    availableTools.set(agent, visible)
+    // Web tools in current DSH belong to the Agent's preset scope (and may be
+    // populated asynchronously in agent/created), not the global registry.
+    // Inspect after lifting our previous mask so switching from sources mode
+    // can restore the same registered web capabilities.
+    const { known, restrictable } = inspectToolNames(agent)
+    if (restrictable !== null) availableTools.set(agent, known)
     const workspaceId = runtime?.workspaceForAgent(sessionId)
     const workspace = workspaceId ? library.getWorkspace(workspaceId) : null
     const notebookId = library.binding(scopeFor(sessionId))
     const notebook = notebookId ? library.getNotebook(notebookId) : null
     if (workspace || notebook?.grounding === 'sources-only') {
       const building = workspace && research.status(workspaceId)?.status === 'running'
-      const allow = restrictableToolNames(agent, visible).filter(name => workspace
-        ? (name.startsWith('notebook_') && (building
-          ? ['notebook_sources', 'notebook_source', 'notebook_search'].includes(name)
-          : !['notebook_research', 'notebook_build', 'notebook_workbench_status'].includes(name))) ||
-          (workspace.mode === 'research' && ['web_search', 'web_fetch'].includes(name))
-        : ALLOW.includes(name))
-      releases.set(sessionId, agent.ctx.tools.restrict({ allow }))
+      const desired = desiredAllowedTools(workspace, building)
+      const { release, allow } = applyToolRestriction(agent, desired, restrictable)
+      releases.set(sessionId, release)
+      if (restrictable === null) availableTools.set(agent, new Set([...(availableTools.get(agent) ?? []), ...known, ...allow]))
+    } else if (restrictable === null) {
+      availableTools.set(agent, new Set([...(availableTools.get(agent) ?? []), ...known]))
     }
   }
 
@@ -253,7 +307,19 @@ export function applyNotebook(ctx, config, { defineTool, createUserMessage }) {
   }
 
   async function researchCapabilities(agent, workspaceId) {
-    let names = agent && availableTools.get(agent)
+    let names
+    if (agent) {
+      if (typeof ctx.tools.names === 'function') {
+        names = inspectToolNames(agent).known
+      } else if (typeof ctx.tools.definitions === 'function') {
+        names = availableTools.get(agent) ?? inspectToolNames(agent).known
+      } else {
+        names = new Set(availableTools.get(agent) ?? [])
+        if (!names.has('web_search') || !names.has('web_fetch')) {
+          for (const name of inspectToolNames(agent).known) names.add(name)
+        }
+      }
+    }
     if (!names) {
       const presets = ctx.get?.('agentPresets')
       if (presets?.acquireScope) {
@@ -269,9 +335,9 @@ export function applyNotebook(ctx, config, { defineTool, createUserMessage }) {
           }
         }
         const lease = await presets.acquireScope(selected || undefined)
-        try { names = visibleToolNames(lease.key) }
+        try { names = inspectToolNames(lease.key).known }
         finally { await lease[Symbol.asyncDispose]() }
-      } else names = visibleToolNames(agent)
+      } else names = inspectToolNames(agent).known
     }
     return { search: names.has('web_search'), fetch: names.has('web_fetch') }
   }
@@ -618,8 +684,10 @@ export function applyNotebook(ctx, config, { defineTool, createUserMessage }) {
   }
 
   function tool(name, description, parameters, execute) {
+    if (!ownToolNames.includes(name)) ownToolNames.push(name)
     ctx.effect(() => ctx.tools.register(defineTool({
       name,
+      host: 'independent',
       description,
       parameters,
       output: {
@@ -1023,19 +1091,23 @@ export function applyNotebook(ctx, config, { defineTool, createUserMessage }) {
   } else ctx.effect(() => ctx.webServer.register({
     kind: 'exact',
     path: '/dsh-notebook/api',
-    async handler(req, res) {
+    async handler(req, res, peer) {
       try {
         if (req.method !== 'POST') {
           send(res, 405, { ok: false, error: 'method not allowed' })
           return
         }
         let authed = false
-        try {
-          authed = ctx.connection?.isAuthenticated?.(req) === true
-        } catch (error) {
-          authed = false
-          send(res, 401, { ok: false, error: '登录状态无效：' + (error.message || String(error)) })
-          return
+        if (peer !== undefined) {
+          authed = peer?.principal?.kind === 'owner'
+        } else if (typeof ctx.connection?.isAuthenticated === 'function') {
+          try {
+            authed = ctx.connection.isAuthenticated(req) === true
+          } catch (error) {
+            authed = false
+            send(res, 401, { ok: false, error: '登录状态无效：' + (error.message || String(error)) })
+            return
+          }
         }
         if (!authed) {
           send(res, 401, { ok: false, error: '需要先登录桌面端' })

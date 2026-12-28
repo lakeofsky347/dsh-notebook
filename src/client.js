@@ -133,16 +133,33 @@ window.__ModuleLoader__.load({
     --nb-island-shadow: 0 1px 3px rgba(15, 23, 42, .04), 0 8px 24px -18px rgba(15, 23, 42, .08);
   }
 }
-:root[data-theme=light] .dsh-nb, .light .dsh-nb {
+:root[data-theme=light] .dsh-nb, :root[data-ds-theme-source=light] .dsh-nb, .light .dsh-nb {
   color-scheme: light;
+  --nb-fallback-bg: #f3f6fb; --nb-fallback-panel: #ffffff; --nb-fallback-soft: #e9eef6;
+  --nb-fallback-fg: #141923; --nb-fallback-muted: #566175; --nb-fallback-line: #dce3ee;
+  --nb-fallback-accent: #3664d4; --nb-fallback-danger: #c03945;
   --nb-accent-ink: color-mix(in srgb, var(--nb-accent) 82%, #0f172a);
   --nb-canvas: color-mix(in srgb, var(--nb-soft) 82%, var(--nb-accent) 4%);
-  --nb-island: var(--dsw-alias-bg-base, #ffffff);
+  --nb-island: var(--dsw-alias-bg-base, var(--nb-fallback-panel));
   --nb-tile: color-mix(in srgb, var(--nb-soft) 52%, var(--nb-island));
   --nb-tile-hover: color-mix(in srgb, var(--nb-soft) 84%, var(--nb-accent) 8%);
   --nb-hairline: color-mix(in srgb, var(--nb-line) 78%, transparent);
   --nb-composer-bg: color-mix(in srgb, var(--nb-soft) 36%, var(--nb-island));
   --nb-island-shadow: 0 1px 3px rgba(15, 23, 42, .04), 0 8px 24px -18px rgba(15, 23, 42, .08);
+}
+body[data-ds-dark-theme] .dsh-nb {
+  color-scheme: dark;
+  --nb-fallback-bg: #111318; --nb-fallback-panel: #1a1d24; --nb-fallback-soft: #242832;
+  --nb-fallback-fg: #eef2f8; --nb-fallback-muted: #94a0b4; --nb-fallback-line: #2a2f3b;
+  --nb-fallback-accent: #739eff; --nb-fallback-danger: #ff9ea5;
+  --nb-accent-ink: color-mix(in srgb, var(--nb-accent) 78%, var(--nb-fg));
+  --nb-canvas: var(--nb-bg);
+  --nb-island: var(--nb-panel);
+  --nb-tile: color-mix(in srgb, var(--nb-soft) 72%, var(--nb-panel));
+  --nb-tile-hover: color-mix(in srgb, var(--nb-soft) 92%, var(--nb-accent) 10%);
+  --nb-hairline: color-mix(in srgb, var(--nb-line) 86%, transparent);
+  --nb-composer-bg: color-mix(in srgb, var(--dsw-specific-input-major, var(--nb-soft)) 84%, var(--nb-island));
+  --nb-island-shadow: 0 2px 12px -4px rgba(0, 0, 0, .28);
 }
 .dsh-nb *, .dsh-nb *::before, .dsh-nb *::after { box-sizing: border-box; }
 .dsh-nb p, .dsh-nb h2, .dsh-nb h3, .dsh-nb h4 { margin: 0; }
@@ -2432,6 +2449,7 @@ window.__ModuleLoader__.load({
       inject: ['slots', 'layout', 'sessions', 'connection'],
       apply(ctx) {
         connectionRpc = ctx.connection?.rpc
+        ctx.effect?.(() => () => document.getElementById('dsh-notebook-style')?.remove())
         ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({ name: 'sidebar.panellist', id: PANEL_ID, order: 35, label: () => '笔记本' }, NotebookIcon))
         ctx.slots.inject('main', function* () {
           yield ctx.slots.register({

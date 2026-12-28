@@ -4,7 +4,7 @@ DSH Notebook 是 DeepSeek Harness（DSH）里的研究和学习工作台。你�
 
 ## 安装和打开
 
-- 使用 **DSH 0.2.1-rc.5 或更新的 0.2.x 版本**。下面以桌面版的 `desktop` profile 为例。如果你用独立的 Web profile，把命令中的 `desktop` 换成实际名称。独立部署使用 Node.js **24.9.0 或更新版本**。
+- 使用 **DeepSeek Harness（DSH）**（不限定固定 DSH 版本号，按运行时接口能力自动适配）。下面以桌面版的 `desktop` profile 为例。如果你用独立的 Web profile，把命令中的 `desktop` 换成实际名称。独立部署使用 Node.js **24.9.0 或更新版本**。
 - 在 DSH 的模型设置里配置至少一个可用的对话模型。使用「自动构建」还需要在 DSH 接入网页搜索和网页读取工具。
 
 1. 打开过一次 DSH 桌面端后，完全退出应用。从发布页下载 `lks347-dsh-notebook-1.0.0.tgz`。[下载 v1.0.0 安装包](https://github.com/lakeofsky347/dsh-notebook/releases/tag/v1.0.0)

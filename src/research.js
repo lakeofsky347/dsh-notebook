@@ -13,6 +13,12 @@ function webUrl(value) {
   } catch { return null }
 }
 
+function parentTokenOf(parent) {
+  if (parent === null || parent === undefined) return undefined
+  if (typeof parent === 'object' && 'token' in parent && parent.token !== undefined) return parent.token
+  return parent
+}
+
 /** Track research from final native tool outcomes; only fetched, verified pages become sources. */
 export function createResearch(library, { maxSources = 8, onNotebookChange } = {}) {
   if (!Number.isSafeInteger(maxSources) || maxSources < 1 || maxSources > 12) throw new Error('maxSources must be an integer from 1 to 12')
@@ -192,10 +198,11 @@ export function createResearch(library, { maxSources = 8, onNotebookChange } = {
     }
     if (relevant) outcomes.push({ exec, result, sequence: ++sequence })
     if (!outcomes.length) return
-    if (exec.parent) {
-      const entry = pending.get(exec.parent)
+    const parentToken = parentTokenOf(exec.parent)
+    if (parentToken !== undefined) {
+      const entry = pending.get(parentToken)
       if (entry?.runId === record.run.id && entry.workspaceId === workspaceId) entry.outcomes.push(...outcomes)
-      else pending.set(exec.parent, { workspaceId, runId: record.run.id, outcomes })
+      else pending.set(parentToken, { workspaceId, runId: record.run.id, outcomes })
       return
     }
     // Parallel program subcalls may finish fetching before their search settles.
