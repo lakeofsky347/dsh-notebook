@@ -1,6 +1,7 @@
 {
   "name": "@lks347/dsh-notebook",
   "version": "1.0.1",
+  "license": "MIT",
   "type": "module",
   "description": "Research notebooks, source-based Q&A, and study tools in DeepSeek Harness.",
   "repository": {
@@ -28,6 +29,7 @@
     "cordis.patch.yml",
     "package.json",
     "README.md",
+    "LICENSE",
     "THIRD_PARTY_NOTICES.md"
   ],
   "engines": {
